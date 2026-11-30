@@ -7,6 +7,7 @@ import base64
 import json
 import time
 import websocket
+import gzip
 
 app = Flask(__name__)
 
@@ -120,84 +121,53 @@ def foto_catalogo(produto):
 
 
 
+
+
 def carregar_produtos_cache():
 
     caminho = Path(ARQUIVO_CACHE_PRODUTOS)
 
-    # Verifica se o cache existe e tem menos de 24 horas
+    # Primeiro tenta ler o cache local
     if caminho.exists():
 
-        idade = time.time() - caminho.stat().st_mtime
-
-        if idade < 86400:
-
-            try:
-                return json.loads(
-                    caminho.read_text(encoding="utf-8")
-                )
-
-            except Exception:
-                pass
-
-    # Atualiza os produtos pelo DBSoftware
-    produtos = []
-
-    pagina = 1
-    ultima_pagina = 1
-
-    try:
-
-        while pagina <= ultima_pagina:
-
-            resposta = requests.get(
-                f"{BASE_API}/produtos",
-                params={
-                    "page": pagina,
-                    "per_page": 100
-                },
-                headers=db_headers(),
-                timeout=30
-            )
-
-            resposta.raise_for_status()
-
-            dados = resposta.json()
-
-            produtos.extend(
-                dados.get("data", [])
-            )
-
-            ultima_pagina = int(
-                dados.get("meta", {}).get("last_page", 1)
-            )
-
-            pagina += 1
-
-        # Só grava se recebeu produtos
-        if produtos:
-
-            caminho.write_text(
-                json.dumps(
-                    produtos,
-                    ensure_ascii=False
-                ),
-                encoding="utf-8"
-            )
-
-            return produtos
-
-        raise RuntimeError("A API não retornou produtos.")
-
-    except Exception:
-
-        # Se a API falhar, mantém o cache antigo
-        if caminho.exists():
-
-            return json.loads(
+        try:
+            produtos = json.loads(
                 caminho.read_text(encoding="utf-8")
             )
 
-        raise
+            if isinstance(produtos, list) and produtos:
+                return produtos
+
+        except Exception:
+            pass
+
+    # No Render, lê o arquivo secreto em Base64
+    arquivo_secreto = Path(
+        "/etc/secrets/produtos_cache.json.gz.b64"
+    )
+
+    if arquivo_secreto.exists():
+
+        conteudo = arquivo_secreto.read_text(
+            encoding="utf-8"
+        ).strip()
+
+        dados_comprimidos = base64.b64decode(conteudo)
+
+        dados_json = gzip.decompress(
+            dados_comprimidos
+        )
+
+        produtos = json.loads(
+            dados_json.decode("utf-8")
+        )
+
+        if isinstance(produtos, list) and produtos:
+            return produtos
+
+    raise RuntimeError(
+        "Não foi possível carregar o catálogo de produtos."
+    )
 
 def db_headers():
     token = os.environ.get("DBSOFTWARE_TOKEN")
