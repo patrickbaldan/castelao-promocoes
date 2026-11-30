@@ -119,75 +119,85 @@ def foto_catalogo(produto):
 
 
 
+
 def carregar_produtos_cache():
 
-    
     caminho = Path(ARQUIVO_CACHE_PRODUTOS)
 
+    # Verifica se o cache existe e tem menos de 24 horas
     if caminho.exists():
 
-        try:
+        idade = time.time() - caminho.stat().st_mtime
 
-            return json.loads(
-                caminho.read_text(
-                    encoding="utf-8"
+        if idade < 86400:
+
+            try:
+                return json.loads(
+                    caminho.read_text(encoding="utf-8")
                 )
-            )
 
-        except Exception:
+            except Exception:
+                pass
 
-            pass
-
+    # Atualiza os produtos pelo DBSoftware
     produtos = []
 
     pagina = 1
     ultima_pagina = 1
 
-    while pagina <= ultima_pagina:
+    try:
 
-        resposta = requests.get(
-            f"{BASE_API}/produtos",
-            params={
-                "page": pagina,
-                "per_page": 100
-            },
-            headers=db_headers(),
-            timeout=30
-        )
+        while pagina <= ultima_pagina:
 
-        resposta.raise_for_status()
-
-        dados = resposta.json()
-
-        produtos.extend(
-            dados.get(
-                "data",
-                []
+            resposta = requests.get(
+                f"{BASE_API}/produtos",
+                params={
+                    "page": pagina,
+                    "per_page": 100
+                },
+                headers=db_headers(),
+                timeout=30
             )
-        )
 
-        ultima_pagina = int(
-            dados.get(
-                "meta",
-                {}
-            ).get(
-                "last_page",
-                1
+            resposta.raise_for_status()
+
+            dados = resposta.json()
+
+            produtos.extend(
+                dados.get("data", [])
             )
-        )
 
-        pagina += 1
+            ultima_pagina = int(
+                dados.get("meta", {}).get("last_page", 1)
+            )
 
-    caminho.write_text(
-        json.dumps(
-            produtos,
-            ensure_ascii=False
-        ),
-        encoding="utf-8"
-    )
+            pagina += 1
 
-    return produtos
+        # Só grava se recebeu produtos
+        if produtos:
 
+            caminho.write_text(
+                json.dumps(
+                    produtos,
+                    ensure_ascii=False
+                ),
+                encoding="utf-8"
+            )
+
+            return produtos
+
+        raise RuntimeError("A API não retornou produtos.")
+
+    except Exception:
+
+        # Se a API falhar, mantém o cache antigo
+        if caminho.exists():
+
+            return json.loads(
+                caminho.read_text(encoding="utf-8")
+            )
+
+        raise
 
 def db_headers():
     token = os.environ.get("DBSOFTWARE_TOKEN")
