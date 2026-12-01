@@ -1,18 +1,22 @@
-﻿import json
+﻿
+import json
 import os
-import sqlite3
-import time
 import requests
+import psycopg
 from datetime import datetime
 from pathlib import Path
 
-BASE_API = "http://erp.dbsoftware.com.br/api/v1"
-BANCO = "promocoes.db"
+BASE_API = "https://erp.dbsoftware.com.br/api/v1"
 CACHE = Path("produtos_cache.json")
+
 TOKEN = os.getenv("DBSOFTWARE_TOKEN")
+DATABASE_URL = os.getenv("DATABASE_URL")
 
 if not TOKEN:
     raise SystemExit("ERRO: DBSOFTWARE_TOKEN não está configurado.")
+
+if not DATABASE_URL:
+    raise SystemExit("ERRO: DATABASE_URL não está configurado.")
 
 HEADERS = {
     "Authorization": f"Bearer {TOKEN}",
@@ -22,15 +26,18 @@ HEADERS = {
 sessao = requests.Session()
 sessao.headers.update(HEADERS)
 
-conn = sqlite3.connect(BANCO)
-cursor = conn.cursor()
-
 catalogo = []
 total = 0
 erros = []
 pagina = 1
+total_api = 0
+
+conn = None
 
 try:
+    conn = psycopg.connect(DATABASE_URL)
+    cursor = conn.cursor()
+
     while True:
         resposta = sessao.get(
             f"{BASE_API}/produtos",
@@ -38,8 +45,13 @@ try:
             timeout=60
         )
         resposta.raise_for_status()
+
         dados = resposta.json()
         lista = dados.get("data", [])
+
+        total_api = int(
+            dados.get("meta", {}).get("total", total_api)
+        )
 
         if not lista:
             break
@@ -65,6 +77,7 @@ try:
                     timeout=45
                 )
                 detalhe.raise_for_status()
+
                 produto = detalhe.json().get("data", {})
 
                 if not produto or not produto.get("id"):
@@ -73,10 +86,25 @@ try:
                 catalogo.append(produto)
 
                 cursor.execute("""
-                    INSERT OR REPLACE INTO produtos (
-                        id, codigo_externo, nome, marca,
-                        preco_custo, preco_venda, estoque, atualizado_em
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO produtos (
+                        id,
+                        codigo_externo,
+                        nome,
+                        marca,
+                        preco_custo,
+                        preco_venda,
+                        estoque,
+                        atualizado_em
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (id) DO UPDATE SET
+                        codigo_externo = EXCLUDED.codigo_externo,
+                        nome = EXCLUDED.nome,
+                        marca = EXCLUDED.marca,
+                        preco_custo = EXCLUDED.preco_custo,
+                        preco_venda = EXCLUDED.preco_venda,
+                        estoque = EXCLUDED.estoque,
+                        atualizado_em = EXCLUDED.atualizado_em
                 """, (
                     produto.get("id"),
                     produto.get("codigo_externo"),
@@ -85,7 +113,7 @@ try:
                     produto.get("preco_custo"),
                     produto.get("preco_venda"),
                     produto.get("estoque_atual"),
-                    datetime.now().isoformat()
+                    datetime.now()
                 ))
 
                 total += 1
@@ -95,39 +123,42 @@ try:
                     "id": produto_id,
                     "erro": str(e)
                 })
-                print(f"  ERRO no produto {produto_id}: {e}")
+                print(f"ERRO no produto {produto_id}: {e}")
 
-        conn.commit()
         print(f"Atualizados: {total} | Erros: {len(erros)}")
         pagina += 1
 
-    # Só substitui o cache se todos os produtos da lista
-    # tiverem sido obtidos com sucesso.
-    total_api = int(
-        dados.get("meta", {}).get("total", total)
-    )
+    if erros or (total_api and len(catalogo) != total_api):
+        conn.rollback()
 
-    if erros or len(catalogo) != total_api:
         relatorio = Path("erros_sincronizacao.json")
         relatorio.write_text(
             json.dumps(erros, ensure_ascii=False, indent=2),
             encoding="utf-8"
         )
+
         print("\nATENÇÃO: houve falhas.")
-        print("O cache antigo foi preservado.")
-        print(f"Relatório: {relatorio}")
-        print(f"Produtos detalhados: {len(catalogo)} de {total_api}")
+        print("O banco Neon não foi atualizado.")
+        print(f"Produtos obtidos: {len(catalogo)} de {total_api}")
+
     else:
+        conn.commit()
+
         temporario = CACHE.with_suffix(".tmp")
         temporario.write_text(
             json.dumps(catalogo, ensure_ascii=False),
             encoding="utf-8"
         )
         temporario.replace(CACHE)
-        print("\nCache atualizado com sucesso.")
+
+        print("\nCatálogo gravado no Neon com sucesso.")
+        print("Cache local atualizado.")
 
 finally:
-    conn.close()
+    if conn:
+        conn.close()
+
+    sessao.close()
 
 print("\n========== RESULTADO ==========")
 print("Produtos atualizados:", total)
