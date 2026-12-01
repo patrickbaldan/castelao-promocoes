@@ -40,7 +40,7 @@ def atualizar_fotos():
         return f"Erro ao iniciar atualização: {e}", 500
 
 
-@app.route("/atualizar-catalogo", methods=["POST"])
+
 
 @app.route("/atualizar-catalogo", methods=["POST"])
 def atualizar_catalogo():
@@ -49,49 +49,33 @@ def atualizar_catalogo():
 
     pasta = Path(__file__).resolve().parent
     script = pasta / "sincronizar_catalogo_completo.py"
+    log = pasta / "resultado_atualizacao_catalogo.txt"
 
     try:
-        resultado = subprocess.run(
+        if not script.exists():
+            return "ERRO: script de atualização não encontrado.", 500
+
+        arquivo_log = open(log, "w", encoding="utf-8")
+
+        arquivo_log.write("Iniciando atualização do catálogo...\n")
+        arquivo_log.flush()
+
+        subprocess.Popen(
             [sys.executable, "-u", str(script)],
             cwd=str(pasta),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=1800
+            stdout=arquivo_log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True
         )
-
-        saida = (resultado.stdout or "").strip()
-        erros = (resultado.stderr or "").strip()
-
-        if resultado.returncode == 0:
-            titulo = "Atualização do catálogo finalizada."
-            status = 200
-        else:
-            titulo = "Erro na atualização do catálogo."
-            status = 500
-
-        detalhes = saida or erros or "O script terminou sem apresentar detalhes."
 
         return (
-            f"<h2>{titulo}</h2>"
-            f"<pre style='white-space:pre-wrap;overflow-wrap:anywhere'>{detalhes}</pre>"
-            "<p><a href='/'>Voltar ao catálogo</a></p>",
-            status
+            "Atualização do catálogo iniciada no servidor. "
+            "Aguarde a conclusão.",
+            200
         )
 
-    except subprocess.TimeoutExpired:
-        return (
-            "A atualização ultrapassou 30 minutos e foi interrompida. "
-            "<a href='/'>Voltar ao catálogo</a>",
-            500
-        )
     except Exception as e:
-        return (
-            f"Não foi possível iniciar a atualização: {e}"
-            "<p><a href='/'>Voltar ao catálogo</a></p>",
-            500
-        )
+        return f"Erro ao iniciar atualização: {e}", 500
 BASE_API = "http://erp.dbsoftware.com.br/api/v1"
 WHATSAPP = "551734623188"
 
@@ -117,11 +101,6 @@ def foto_catalogo(produto):
                 return f"/static/fotos/{nome}"
 
     return None
-
-
-
-
-
 
 def carregar_produtos_cache():
 
