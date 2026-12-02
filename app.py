@@ -134,40 +134,6 @@ def status_atualizacao(tipo):
     return jsonify(dados)
 
 
-@app.route("/atualizar-catalogo", methods=["POST"])
-def atualizar_catalogo():
-    import subprocess
-    import sys
-
-    pasta = Path(__file__).resolve().parent
-    script = pasta / "sincronizar_catalogo_completo.py"
-    log = pasta / "resultado_atualizacao_catalogo.txt"
-
-    try:
-        if not script.exists():
-            return "ERRO: script de atualização não encontrado.", 500
-
-        arquivo_log = open(log, "w", encoding="utf-8")
-
-        arquivo_log.write("Iniciando atualização do catálogo...\n")
-        arquivo_log.flush()
-
-        subprocess.Popen(
-            [sys.executable, "-u", str(script)],
-            cwd=str(pasta),
-            stdout=arquivo_log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True
-        )
-
-        return (
-            "Atualização do catálogo iniciada no servidor. "
-            "Aguarde a conclusão.",
-            200
-        )
-
-    except Exception as e:
-        return f"Erro ao iniciar atualização: {e}", 500
 BASE_API = "http://erp.dbsoftware.com.br/api/v1"
 WHATSAPP = "551734623188"
 
