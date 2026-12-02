@@ -13,33 +13,125 @@ app = Flask(__name__)
 
 
 
-@app.route("/atualizar-fotos", methods=["POST"])
-def atualizar_fotos():
+
+def executar_atualizacao(tipo, script_nome):
     import subprocess
     import sys
+    import threading
 
-    try:
-        pasta = Path(__file__).resolve().parent
-        script = pasta / "sincronizar_fotos_completo.py"
-        log = pasta / "resultado_atualizacao_fotos.txt"
+    pasta = Path(__file__).resolve().parent
+    script = pasta / script_nome
+    log = pasta / f"resultado_atualizacao_{tipo}.txt"
+    status = pasta / f"status_atualizacao_{tipo}.json"
 
-        with open(log, "w", encoding="utf-8") as arquivo:
-            arquivo.write("Iniciando atualização de fotos...\n")
+    if not script.exists():
+        return f"ERRO: arquivo {script_nome} não encontrado.", 500
 
-        with open(log, "a", encoding="utf-8") as arquivo:
-            subprocess.Popen(
-                [sys.executable, "-u", str(script)],
-                cwd=str(pasta),
-                stdout=arquivo,
-                stderr=subprocess.STDOUT
+    if status.exists():
+        try:
+            atual = json.loads(status.read_text(encoding="utf-8"))
+            if atual.get("estado") == "executando":
+                return "Esta atualização já está em andamento.", 200
+        except Exception:
+            pass
+
+    status.write_text(
+        json.dumps({
+            "estado": "executando",
+            "mensagem": "Atualização iniciada."
+        }, ensure_ascii=False),
+        encoding="utf-8"
+    )
+
+    def trabalho():
+        try:
+            with open(log, "w", encoding="utf-8") as arquivo:
+                arquivo.write("Iniciando atualização...\n")
+                arquivo.flush()
+
+                resultado = subprocess.run(
+                    [sys.executable, "-u", str(script)],
+                    cwd=str(pasta),
+                    stdout=arquivo,
+                    stderr=subprocess.STDOUT,
+                    check=False
+                )
+
+            estado = "concluida" if resultado.returncode == 0 else "erro"
+            mensagem = (
+                "Atualização concluída!"
+                if resultado.returncode == 0
+                else "A atualização terminou com erro."
             )
 
-        return "Atualização iniciada. Resultado será salvo em resultado_atualizacao_fotos.txt.", 200
+            status.write_text(
+                json.dumps({
+                    "estado": estado,
+                    "mensagem": mensagem,
+                    "codigo_saida": resultado.returncode
+                }, ensure_ascii=False),
+                encoding="utf-8"
+            )
 
-    except Exception as e:
-        return f"Erro ao iniciar atualização: {e}", 500
+        except Exception as erro:
+            status.write_text(
+                json.dumps({
+                    "estado": "erro",
+                    "mensagem": str(erro)
+                }, ensure_ascii=False),
+                encoding="utf-8"
+            )
+
+    threading.Thread(target=trabalho, daemon=True).start()
+
+    return "Atualização iniciada no servidor.", 200
 
 
+@app.route("/atualizar-fotos", methods=["POST"])
+def atualizar_fotos():
+    return executar_atualizacao(
+        "fotos",
+        "sincronizar_fotos_completo.py"
+    )
+
+
+@app.route("/atualizar-catalogo", methods=["POST"])
+def atualizar_catalogo():
+    return executar_atualizacao(
+        "catalogo",
+        "sincronizar_catalogo_completo.py"
+    )
+
+
+@app.route("/status-atualizacao/<tipo>", methods=["GET"])
+def status_atualizacao(tipo):
+    from flask import jsonify
+
+    if tipo not in ("fotos", "catalogo"):
+        return jsonify({"estado": "erro", "mensagem": "Tipo inválido."}), 400
+
+    pasta = Path(__file__).resolve().parent
+    status = pasta / f"status_atualizacao_{tipo}.json"
+    log = pasta / f"resultado_atualizacao_{tipo}.txt"
+
+    if not status.exists():
+        return jsonify({
+            "estado": "parada",
+            "mensagem": "Nenhuma atualização iniciada."
+        })
+
+    try:
+        dados = json.loads(status.read_text(encoding="utf-8"))
+    except Exception:
+        dados = {"estado": "erro", "mensagem": "Erro ao ler status."}
+
+    if log.exists():
+        dados["log"] = log.read_text(
+            encoding="utf-8",
+            errors="replace"
+        )[-6000:]
+
+    return jsonify(dados)
 
 
 @app.route("/atualizar-catalogo", methods=["POST"])
@@ -89,6 +181,7 @@ def foto_catalogo(produto):
     if not produto_id:
         return None
 
+    # Primeiro procura a foto na pasta local
     for extensao in (".webp", ".png", ".jpg", ".jpeg"):
         nomes = (
             f"dbsoftware_{produto_id}{extensao}",
@@ -97,10 +190,13 @@ def foto_catalogo(produto):
 
         for nome in nomes:
             arquivo = pasta / nome
+
             if arquivo.exists() and arquivo.stat().st_size > 1000:
                 return f"/static/fotos/{nome}"
 
-    return None
+    # Se não encontrar localmente, busca no cPanel
+    return f"https://castelaoparafuso.com.br/fotos/{produto_id}.png"
+
 
 def carregar_produtos_cache():
 
@@ -525,19 +621,102 @@ HTML_BUSCA = """
             
         </form>
 
-               <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 10px; margin: 10px 0 20px;">
+               
+<div style="display: flex; flex-direction: column; align-items: flex-end; gap: 10px; margin: 10px 0 20px;">
 
-            <form method="POST" action="/atualizar-catalogo" style="margin: 0;">
-                <button type="submit" class="botao">
-                    🔄 Atualizar catálogo do DBSoftware
-                </button>
-            </form>
+    <form id="form-catalogo" method="POST" action="/atualizar-catalogo" style="margin: 0;">
+        <button type="submit" class="botao">
+            🔄 Atualizar catálogo do DBSoftware
+        </button>
+    </form>
 
-            <form method="POST" action="/atualizar-fotos" style="margin: 0;">
-                <button type="submit" class="botao">
-                    Atualizar fotos do DBSoftware
-                </button>
-            </form>
+    <form id="form-fotos" method="POST" action="/atualizar-fotos" style="margin: 0;">
+        <button type="submit" class="botao">
+            Atualizar fotos do DBSoftware
+        </button>
+    </form>
+
+</div>
+
+<div id="painel-atualizacao" style="display:none; background:#fff; padding:15px; margin:15px 0; border-radius:8px; border:1px solid #ddd;">
+    <h3 id="titulo-atualizacao">Atualização</h3>
+    <p id="mensagem-atualizacao">Aguardando...</p>
+    <pre id="log-atualizacao" style="white-space:pre-wrap; overflow-wrap:anywhere; max-height:250px; overflow:auto; font-size:12px;"></pre>
+</div>
+
+<script>
+async function acompanharAtualizacao(tipo, formulario) {
+    const painel = document.getElementById("painel-atualizacao");
+    const titulo = document.getElementById("titulo-atualizacao");
+    const mensagem = document.getElementById("mensagem-atualizacao");
+    const log = document.getElementById("log-atualizacao");
+    const botoes = document.querySelectorAll("#form-fotos button, #form-catalogo button");
+
+    botoes.forEach(botao => botao.disabled = true);
+    painel.style.display = "block";
+    titulo.textContent = tipo === "fotos" ? "Atualizando fotos" : "Atualizando catálogo";
+    mensagem.textContent = "Iniciando atualização...";
+    log.textContent = "";
+
+    try {
+        const resposta = await fetch(formulario.action, {
+            method: "POST"
+        });
+
+        if (!resposta.ok) {
+            throw new Error(await resposta.text());
+        }
+
+        mensagem.textContent = await resposta.text();
+
+        while (true) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
+
+            const consulta = await fetch("/status-atualizacao/" + tipo, {
+                cache: "no-store"
+            });
+
+            if (!consulta.ok) {
+                throw new Error("Não foi possível consultar o andamento.");
+            }
+
+            const dados = await consulta.json();
+
+            mensagem.textContent = dados.mensagem || "Atualizando...";
+            log.textContent = dados.log || "";
+            log.scrollTop = log.scrollHeight;
+
+            if (dados.estado === "concluida") {
+                mensagem.textContent = "✅ Atualização concluída!";
+                break;
+            }
+
+            if (dados.estado === "erro") {
+                mensagem.textContent = "❌ " + (dados.mensagem || "Erro na atualização.");
+                break;
+            }
+
+            if (dados.estado === "parada") {
+                mensagem.textContent = "Aguardando início da atualização...";
+            }
+        }
+    } catch (erro) {
+        mensagem.textContent = "❌ Erro: " + erro.message;
+    } finally {
+        botoes.forEach(botao => botao.disabled = false);
+    }
+}
+
+document.getElementById("form-fotos").addEventListener("submit", function(event) {
+    event.preventDefault();
+    acompanharAtualizacao("fotos", this);
+});
+
+document.getElementById("form-catalogo").addEventListener("submit", function(event) {
+    event.preventDefault();
+    acompanharAtualizacao("catalogo", this);
+});
+</script>
 
         </div>
 

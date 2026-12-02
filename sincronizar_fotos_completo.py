@@ -1,105 +1,101 @@
-﻿import os
-import json
-import time
-import base64
-import sqlite3
+﻿
+import os
 import requests
-import websocket
+from pathlib import Path
+from ftplib import FTP_TLS
+from io import BytesIO
+from PIL import Image
 
-BASE_API = "http://erp.dbsoftware.com.br/api/v1"
-PASTA_FOTOS = os.path.join("static", "fotos")
+BASE_API = "https://erp.dbsoftware.com.br/api/v1"
+PASTA_FOTOS = Path("static") / "fotos"
 PER_PAGE = 100
 LIMITE_TESTE = 100000
 
-os.makedirs(PASTA_FOTOS, exist_ok=True)
-
 TOKEN = os.getenv("DBSOFTWARE_TOKEN")
 
+FTP_HOST = os.getenv("FTP_HOST")
+FTP_USER = os.getenv("FTP_USER")
+FTP_PASS = os.getenv("FTP_PASS")
+FTP_PORT = int(os.getenv("FTP_PORT", "21"))
+FTP_DIR = os.getenv("FTP_DIR", "/")
+
 if not TOKEN:
-    print("ERRO: DBSOFTWARE_TOKEN não configurado.")
-    raise SystemExit(1)
+    raise SystemExit("ERRO: DBSOFTWARE_TOKEN não configurado.")
+
+if not all([FTP_HOST, FTP_USER, FTP_PASS]):
+    raise SystemExit("ERRO: configurações FTP incompletas.")
+
+PASTA_FOTOS.mkdir(parents=True, exist_ok=True)
 
 HEADERS = {
     "Authorization": f"Bearer {TOKEN}",
-    "Accept": "application/json",
+    "Accept": "application/json"
 }
 
-def buscar_aba_chrome():
-    abas = requests.get(
-        "http://127.0.0.1:9222/json",
-        timeout=10
-    ).json()
-
-    for aba in abas:
-        if (
-            aba.get("type") == "page"
-            and aba.get("url", "").startswith(
-                BASE_API = "https://erp.dbsoftware.com.br/api/v1"
-            )
-        ):
-            return aba
-
-    raise RuntimeError(
-        "Nenhuma aba do DBSoftware encontrada no Chrome."
-    )
+sessao = requests.Session()
+sessao.headers.update(HEADERS)
 
 
+def conectar_ftp():
+    ftp = FTP_TLS(timeout=60)
+    ftp.connect(FTP_HOST, FTP_PORT)
+    ftp.login(FTP_USER, FTP_PASS)
+    ftp.prot_p()
+    ftp.cwd(FTP_DIR)
 
-def abrir_ws():
-    resposta = requests.get(
-        "http://127.0.0.1:9222/json",
-        timeout=10
+    print("Conexão FTPS estabelecida com o cPanel.", flush=True)
+
+    return ftp
+
+
+def obter_produtos(pagina):
+    resposta = sessao.get(
+        f"{BASE_API}/produtos",
+        params={"page": pagina, "per_page": PER_PAGE},
+        timeout=60
     )
     resposta.raise_for_status()
-    abas = resposta.json()
 
-    for aba in abas:
-        if (
-            aba.get("type") == "page"
-            and aba.get("url", "").startswith(
-                "https://erp.dbsoftware.com.br"
-            )
-            and aba.get("webSocketDebuggerUrl")
-        ):
-            ws = websocket.create_connection(
-                aba["webSocketDebuggerUrl"],
-                timeout=60,
-                origin="http://127.0.0.1:9222"
-            )
-            return ws, aba["id"]
+    dados = resposta.json()
+    return dados.get("data", []), dados.get("meta", {})
 
-    raise RuntimeError(
-        "Nenhuma aba autenticada do DBSoftware encontrada. "
-        "Confira o Chrome na porta 9222."
+
+def obter_foto(produto_id):
+    resposta = sessao.get(
+        f"{BASE_API}/produtos/{produto_id}/fotos",
+        timeout=30
     )
+    resposta.raise_for_status()
 
+    fotos = resposta.json().get("data", {}).get("geral", [])
 
+    if not fotos:
+        return None
+
+    capas = [f for f in fotos if f.get("is_capa") is True]
+    foto = capas[0] if capas else fotos[0]
+
+    urls = foto.get("urls") or {}
+
+    return (
+        urls.get("full")
+        or urls.get("medium")
+        or urls.get("thumb")
+        or foto.get("url")
+    )
 
 
 def baixar_foto(produto_id, foto_url, arquivo):
-    from io import BytesIO
-    from PIL import Image
-
-    resposta = requests.get(
-        foto_url,
-        headers=HEADERS,
-        timeout=60
-    )
-
+    resposta = sessao.get(foto_url, timeout=60)
     resposta.raise_for_status()
 
     if not resposta.content:
-        raise RuntimeError("O DBSoftware retornou uma imagem vazia.")
+        raise RuntimeError("Imagem vazia.")
 
-    try:
-        imagem = Image.open(BytesIO(resposta.content))
-        imagem.load()
-    except Exception as e:
-        raise RuntimeError(
-            f"Não foi possível interpretar a imagem: {e}"
-        )
+    imagem = Image.open(BytesIO(resposta.content))
+    imagem.load()
 
-    temporario = arquivo + ".tmp"
+    temporario = str(arquivo) + ".tmp"
 
     imagem.convert("RGB").save(
         temporario,
@@ -114,171 +110,134 @@ def baixar_foto(produto_id, foto_url, arquivo):
 
     return os.path.getsize(arquivo)
 
-def obter_produtos(pagina):
-    resposta = requests.get(
-        f"{BASE_API}/produtos",
-        headers=HEADERS,
-        params={
-            "page": pagina,
-            "per_page": PER_PAGE
-        },
-        timeout=60
-    )
 
-    resposta.raise_for_status()
-
-    dados = resposta.json()
-
-    return dados.get("data", []), dados.get("meta", {})
-
-
-def obter_foto(produto_id):
-    resposta = requests.get(
-        f"{BASE_API}/produtos/{produto_id}/fotos",
-        headers=HEADERS,
-        timeout=30
-    )
-
-    resposta.raise_for_status()
-
-    dados = resposta.json()
-
-    fotos = dados.get(
-        "data", {}
-    ).get(
-        "geral", []
-    )
-
-    if not fotos:
-        return None
-
-    capas = [
-        f for f in fotos
-        if f.get("is_capa") is True
-    ]
-
-    foto = capas[0] if capas else fotos[0]
-
-    return foto.get(
-        "urls", {}
-    ).get("full")
+def enviar_ftp(ftp, arquivo, nome):
+    with open(arquivo, "rb") as imagem:
+        ftp.storbinary(
+            f"STOR {nome}",
+            imagem
+        )
 
 
 def main():
+    print("=" * 60, flush=True)
+    print("SINCRONIZAÇÃO DE FOTOS - DBSoftware / cPanel", flush=True)
+    print("=" * 60, flush=True)
 
-    print("=" * 60)
-    print("SINCRONIZAÇÃO DE FOTOS - DBSoftware")
-    print("=" * 60)
+    ftp = conectar_ftp()
 
-    primeira, meta = obter_produtos(1)
+    try:
+        primeira, meta = obter_produtos(1)
 
-    total = int(meta.get("total", 0))
-    ultima_pagina = int(
-        meta.get("last_page", 1)
-    )
+        total = int(meta.get("total", 0))
+        ultima_pagina = int(meta.get("last_page", 1))
 
-    print(f"TOTAL DE PRODUTOS: {total}")
-    print(f"TOTAL DE PÁGINAS: {ultima_pagina}")
-    print()
+        print(f"TOTAL DE PRODUTOS: {total}", flush=True)
+        print(f"TOTAL DE PÁGINAS: {ultima_pagina}", flush=True)
 
-    processados = 0
-    baixadas = 0
-    existentes = 0
-    sem_foto = 0
-    erros = 0
+        arquivos_remotos = {
+            os.path.basename(nome)
+            for nome in ftp.nlst()
+        }
 
-    for pagina in range(1, ultima_pagina + 1):
+        processados = 0
+        baixadas = 0
+        enviadas = 0
+        existentes = 0
+        sem_foto = 0
+        erros = 0
 
-        print(
-            f"--- PÁGINA {pagina}/{ultima_pagina} ---"
-        )
-
-        if pagina == 1:
-            produtos = primeira
-        else:
-            produtos, _ = obter_produtos(pagina)
-
-        for produto in produtos:
-
-            if processados >= LIMITE_TESTE:
-                print(f"LIMITe DE TESTE ATINGIDO: {LIMITE_TESTE} PRODUTOS.")
-                return
-
-            processados += 1
-
-            produto_id = produto.get("id")
-            nome = produto.get("nome", "")
-
-            if not produto_id:
-                erros += 1
-                print(
-                    "ERRO: produto sem ID"
-                )
-                continue
-
-            arquivo = os.path.join(
-                PASTA_FOTOS,
-                f"{produto_id}.png"
+        for pagina in range(1, ultima_pagina + 1):
+            print(
+                f"\n--- PÁGINA {pagina}/{ultima_pagina} ---",
+                flush=True
             )
-            if os.path.exists(arquivo):
-                print(
-                    f"[{processados}/{total}] "
-                    f"ATUALIZANDO FOTO {produto_id} - {nome}"
-                )
-            
-            try:
 
-                foto_url = obter_foto(
-                    produto_id
-                )
+            produtos = primeira if pagina == 1 else obter_produtos(pagina)[0]
 
-                if not foto_url:
-                    sem_foto += 1
+            for produto in produtos:
+                if processados >= LIMITE_TESTE:
+                    print("LIMITE DE TESTE ATINGIDO.", flush=True)
+                    break
 
-                    print(
-                        f"[{processados}/{total}] "
-                        f"SEM FOTO {produto_id} - {nome}"
-                    )
+                processados += 1
+                produto_id = produto.get("id")
+                nome = produto.get("nome", "")
 
+                if not produto_id:
+                    erros += 1
                     continue
 
-                tamanho = baixar_foto(
-                    produto_id,
-                    foto_url,
-                    arquivo
-                )
+                nome_arquivo = f"{produto_id}.png"
+                arquivo = PASTA_FOTOS / nome_arquivo
 
-                baixadas += 1
+                try:
+                    if nome_arquivo in arquivos_remotos:
+                        existentes += 1
+                        print(
+                            f"[{processados}/{total}] JÁ EXISTE NO CPANEL: {produto_id} - {nome}",
+                            flush=True
+                        )
+                        continue
 
-                print(
-                    f"[{processados}/{total}] "
-                    f"BAIXADA {produto_id} - "
-                    f"{nome} - {tamanho} bytes"
-                )
+                    if not arquivo.exists() or arquivo.stat().st_size < 1000:
+                        foto_url = obter_foto(produto_id)
 
-            except Exception as e:
+                        if not foto_url:
+                            sem_foto += 1
+                            print(
+                                f"[{processados}/{total}] SEM FOTO: {produto_id} - {nome}",
+                                flush=True
+                            )
+                            continue
 
-                erros += 1
+                        tamanho = baixar_foto(
+                            produto_id,
+                            foto_url,
+                            arquivo
+                        )
+                        baixadas += 1
 
-                print(
-                    f"[{processados}/{total}] "
-                    f"ERRO {produto_id} - "
-                    f"{nome} - {repr(e)}"
-                )
+                        print(
+                            f"[{processados}/{total}] BAIXADA: {produto_id} - {tamanho} bytes",
+                            flush=True
+                        )
 
-    print()
-    print("=" * 60)
-    print("FINALIZADO")
-    print("=" * 60)
-    print(f"PROCESSADOS : {processados}")
-    print(f"BAIXADAS    : {baixadas}")
-    print(f"JÁ EXISTIAM : {existentes}")
-    print(f"SEM FOTO    : {sem_foto}")
-    print(f"ERROS       : {erros}")
-    print("=" * 60)
+                    enviar_ftp(ftp, arquivo, nome_arquivo)
+
+                    arquivos_remotos.add(nome_arquivo)
+                    enviadas += 1
+
+                    print(
+                        f"[{processados}/{total}] ENVIADA AO CPANEL: {produto_id} - {nome}",
+                        flush=True
+                    )
+
+                except Exception as erro:
+                    erros += 1
+                    print(
+                        f"[{processados}/{total}] ERRO {produto_id}: {erro}",
+                        flush=True
+                    )
+
+            if processados >= LIMITE_TESTE:
+                break
+
+        print("\n" + "=" * 60, flush=True)
+        print("FINALIZADO", flush=True)
+        print("=" * 60, flush=True)
+        print(f"PROCESSADOS : {processados}", flush=True)
+        print(f"BAIXADAS    : {baixadas}", flush=True)
+        print(f"ENVIADAS FTP: {enviadas}", flush=True)
+        print(f"JÁ EXISTIAM : {existentes}", flush=True)
+        print(f"SEM FOTO    : {sem_foto}", flush=True)
+        print(f"ERROS       : {erros}", flush=True)
+        print("=" * 60, flush=True)
+
+    finally:
+        ftp.quit()
+        sessao.close()
 
 
 if __name__ == "__main__":
     main()
-
-
