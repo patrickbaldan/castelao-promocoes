@@ -180,8 +180,12 @@ def main():
                         )
                         continue
 
-                    if not arquivo.exists() or arquivo.stat().st_size < 1000:
+                                        if not arquivo.exists() or arquivo.stat().st_size < 1000:
                         foto_url = obter_foto(produto_id)
+
+                        if str(produto.get("codigo", "")).strip() == "10952":
+                            print(f"TESTE PRODUTO 10952 - ID {produto_id}", flush=True)
+                            print(f"URL DA FOTO: {foto_url}", flush=True)
 
                         if not foto_url:
                             sem_foto += 1
@@ -203,6 +207,15 @@ def main():
                             flush=True
                         )
 
+                    enviar_ftp(ftp, arquivo, nome_arquivo)
+
+                    arquivos_remotos.add(nome_arquivo)
+                    enviadas += 1
+
+                    print(
+                        f"[{processados}/{total}] ENVIADA AO CPANEL: {produto_id} - {nome}",
+                        flush=True
+                    )
                     enviar_ftp(ftp, arquivo, nome_arquivo)
 
                     arquivos_remotos.add(nome_arquivo)
