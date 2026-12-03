@@ -180,7 +180,7 @@ def main():
                         )
                         continue
 
-                                        if not arquivo.exists() or arquivo.stat().st_size < 1000:
+                        if not arquivo.exists() or arquivo.stat().st_size < 1000:
                         foto_url = obter_foto(produto_id)
 
                         if str(produto.get("codigo", "")).strip() == "10952":
