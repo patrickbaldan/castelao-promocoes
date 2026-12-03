@@ -171,6 +171,7 @@ def main():
                 nome_arquivo = f"{produto_id}.png"
                 arquivo = PASTA_FOTOS / nome_arquivo
 
+                
                 try:
                     if nome_arquivo in arquivos_remotos:
                         existentes += 1
@@ -180,8 +181,8 @@ def main():
                         )
                         continue
 
-                if not arquivo.exists() or arquivo.stat().st_size < 1000:
-                            foto_url = obter_foto(produto_id)
+                    if not arquivo.exists() or arquivo.stat().st_size < 1000:
+                        foto_url = obter_foto(produto_id)
 
                         if str(produto.get("codigo", "")).strip() == "10952":
                             print(f"TESTE PRODUTO 10952 - ID {produto_id}", flush=True)
@@ -192,9 +193,8 @@ def main():
                             print(
                                 f"[{processados}/{total}] SEM FOTO: {produto_id} - {nome}",
                                 flush=True
-                         )
-                         continue
-
+                            )
+                            continue
                         tamanho = baixar_foto(
                             produto_id,
                             foto_url,
